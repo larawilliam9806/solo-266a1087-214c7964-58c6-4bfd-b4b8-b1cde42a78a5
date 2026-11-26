@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>镜像卷掉盘在线补写演练</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --line: #334155;
+    --text: #e2e8f0; --muted: #94a3b8;
+    --green: #22c55e; --red: #ef4444; --amber: #f59e0b; --blue: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 16px;
+  }
+  .panel h2 { font-size: 14px; margin: 0 0 12px; color: var(--blue); }
+  .row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  input, select {
+    background: #0b1220; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 8px; font-size: 13px; width: 100%;
+  }
+  button {
+    border: 0; border-radius: 6px; padding: 9px 14px; font-size: 13px;
+    cursor: pointer; color: #0b1220; font-weight: 600;
+  }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .btn-blue { background: var(--blue); }
+  .btn-red { background: var(--red); color: #fff; }
+  .btn-green { background: var(--green); }
+  .btn-amber { background: var(--amber); }
+  .btn-ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  .field { flex: 1; min-width: 90px; }
+  .badge {
+    display: inline-block; padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+  }
+  .badge.on  { background: rgba(34,197,94,.15); color: var(--green); border: 1px solid var(--green); }
+  .badge.off { background: rgba(239,68,68,.15); color: var(--red); border: 1px solid var(--red); }
+  .badge.sync { background: rgba(245,158,11,.15); color: var(--amber); border: 1px solid var(--amber); }
+  .badge.ok  { background: rgba(56,189,248,.15); color: var(--blue); border: 1px solid var(--blue); }
+  .stat { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .stat:last-child { border-bottom: 0; }
+  .stat span:first-child { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+  tr.pending td { background: rgba(245,158,11,.08); }
+  tr.syncing td { background: rgba(56,189,248,.12); }
+  .cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 4px; }
+  .tag-pending { background: rgba(245,158,11,.2); color: var(--amber); }
+  .tag-syncing { background: rgba(56,189,248,.2); color: var(--blue); }
+  .tag-synced  { background: rgba(34,197,94,.15); color: var(--green); }
+  .tag-stale   { background: rgba(239,68,68,.15); color: var(--red); }
+  .tag-offline { background: rgba(148,163,184,.15); color: var(--muted); }
+  #logs {
+    height: 220px; overflow-y: auto; font-family: ui-monospace, monospace;
+    font-size: 12px; line-height: 1.7;
+  }
+  #logs .t { color: var(--muted); margin-right: 8px; }
+  #toast {
+    position: fixed; right: 24px; bottom: 24px; max-width: 380px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 16px; font-size: 13px; display: none; z-index: 10;
+  }
+  #toast.error { border-color: var(--red); }
+  #toast.show { display: block; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.6; margin-top: 8px; }
+  .hint code { color: var(--amber); }
+</style>
+</head>
+<body>
+<h1>镜像卷掉盘在线补写演练</h1>
+<div class="sub">两份本地定长块文件模拟主/副镜像盘 · 写入先确认主盘，副盘后台在线补写 · 数据持久化在 <code>/data</code></div>
+
+<div class="grid">
+  <div>
+    <div class="panel" style="margin-bottom:16px">
+      <h2>① 运行状态</h2>
+      <div class="stat"><span>副盘状态</span><span id="diskBadge"></span></div>
+      <div class="stat"><span>待补块</span><span id="statPending">-</span></div>
+      <div class="stat"><span>正在补写</span><span id="statCurrent">-</span></div>
+      <div class="stat"><span>补写慢写延迟</span><span id="statDelay">-</span></div>
+      <div class="stat"><span>副盘可读性</span><span id="statReadable">-</span></div>
+    </div>
+
+    <div class="panel" style="margin-bottom:16px">
+      <h2>② 盘路控制</h2>
+      <div class="row">
+        <button class="btn-red" id="btnDisconnect" style="flex:1">断开副盘</button>
+        <button class="btn-green" id="btnReconnect" style="flex:1">重接副盘</button>
+      </div>
+      <label>补写每块延迟（毫秒，0=不调慢，最大 60000）</label>
+      <div class="row">
+        <div class="field"><input id="delayInput" type="number" min="0" max="60000" value="0"></div>
+        <button class="btn-amber" id="btnDelay">应用延迟</button>
+      </div>
+      <div class="row">
+        <button class="btn-ghost" id="btnReset" style="width:100%">重置演练（重新格式化两盘）</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>③ 按块号读写</h2>
+      <div class="row">
+        <div class="field"><label>块号</label><input id="blkIndex" type="number" min="0" placeholder="0..15"></div>
+        <div class="field"><label>读取目标</label>
+          <select id="blkTarget"><option value="primary">主盘</option><option value="secondary">副盘（追平后可读）</option></select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field"><label>写入内容（≤ 64 字节，写主盘并立即确认）</label><input id="blkData" type="text" placeholder="例如 order-42 v1"></div>
+      </div>
+      <div class="row">
+        <button class="btn-blue" id="btnWrite" style="flex:1">写主盘</button>
+        <button class="btn-ghost" id="btnRead" style="flex:1">读块</button>
+      </div>
+      <div class="hint" id="readHint"></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel" style="margin-bottom:16px">
+      <h2>④ 块视图（黄色=待补，蓝色=正在补写）</h2>
+      <table>
+        <thead><tr><th>块号</th><th>序号</th><th>主盘内容</th><th>副盘内容</th><th>状态</th></tr></thead>
+        <tbody id="blkBody"></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>⑤ 事件日志</h2>
+      <div id="logs"></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+let state = null;
+
+async function api(url, body) {
+  const opt = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {method:'POST'};
+  const r = await fetch(url, opt);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+
+function toast(msg, isErr) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'show' + (isErr ? ' error' : '');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.className = '', 3500);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function render(s) {
+  state = s;
+  const badge = document.getElementById('diskBadge');
+  if (!s.secondary_online) {
+    badge.innerHTML = '<span class="badge off">已断开</span>';
+  } else if (s.pending.length) {
+    badge.innerHTML = '<span class="badge sync">在线 · 补写中</span>';
+  } else {
+    badge.innerHTML = '<span class="badge on">在线 · 已同步</span>';
+  }
+  document.getElementById('statPending').textContent = s.pending.length ? s.pending.join(', ') : '无（两盘一致）';
+  document.getElementById('statCurrent').textContent = s.current_block >= 0 ? '块 ' + s.current_block : '空闲';
+  document.getElementById('statDelay').textContent = s.delay_ms + ' ms / 块';
+  const readable = document.getElementById('statReadable');
+  readable.innerHTML = s.caught_up ? '<span class="badge ok">可读（已追平）</span>' : '<span class="badge off">拒绝读取</span>';
+
+  document.getElementById('btnDisconnect').disabled = !s.secondary_online;
+  document.getElementById('btnReconnect').disabled = s.secondary_online;
+
+  const body = document.getElementById('blkBody');
+  body.innerHTML = s.blocks.map(b => {
+    let tag;
+    if (!s.secondary_online) tag = '<span class="tag tag-offline">副盘离线</span>';
+    else if (b.syncing) tag = '<span class="tag tag-syncing">正在补写</span>';
+    else if (b.pending) tag = '<span class="tag tag-pending">待补</span>';
+    else if (b.secondary === b.primary) tag = '<span class="tag tag-synced">一致</span>';
+    else tag = '<span class="tag tag-stale">副盘滞后</span>';
+    const sec = s.secondary_online ? esc(b.secondary) : '<span style="color:var(--muted)">— 离线 —</span>';
+    return `<tr class="${b.syncing ? 'syncing' : (b.pending ? 'pending' : '')}">
+      <td>${b.index}</td><td>${b.seq}</td>
+      <td class="cell" title="${esc(b.primary)}">${esc(b.primary)}</td>
+      <td class="cell" title="${esc(b.secondary ?? '')}">${sec}</td>
+      <td>${tag}</td></tr>`;
+  }).join('');
+
+  const logs = document.getElementById('logs');
+  logs.innerHTML = s.logs.slice().reverse().map(l =>
+    `<div><span class="t">${l.t}</span>${esc(l.msg)}</div>`).join('');
+
+  const hint = document.getElementById('readHint');
+  hint.innerHTML = s.caught_up
+    ? '副盘已追平：从副盘读到的就是该块已确认的最新写入。'
+    : '副盘' + (s.secondary_online ? '尚未追平（待补 ' + s.pending.length + ' 块）' : '处于离线状态') + '，此时读副盘会被拒绝。';
+}
+
+async function refresh() {
+  try { render(await (await fetch('/api/state')).json()); } catch (e) { /* 轮询容错 */ }
+}
+
+document.getElementById('btnDisconnect').onclick = async () => {
+  try { toast('副盘已断开'); await api('/api/disconnect'); refresh(); }
+  catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnReconnect').onclick = async () => {
+  try { const r = await api('/api/reconnect'); toast('副盘重接，待补 ' + r.pending + ' 块'); refresh(); }
+  catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnDelay').onclick = async () => {
+  try {
+    const v = parseInt(document.getElementById('delayInput').value, 10);
+    const r = await api('/api/delay', {delay_ms: v});
+    toast('慢写延迟已设为 ' + r.delay_ms + ' ms');
+  } catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnReset').onclick = async () => {
+  if (!confirm('确认重置演练？两盘数据将重新初始化。')) return;
+  try { await api('/api/reset'); toast('已重置'); refresh(); }
+  catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnWrite').onclick = async () => {
+  try {
+    const index = parseInt(document.getElementById('blkIndex').value, 10);
+    const data = document.getElementById('blkData').value;
+    const r = await api('/api/write', {index, data});
+    toast('主盘已确认块 ' + r.index + ' 写入（序号 ' + r.seq + '）');
+    refresh();
+  } catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnRead').onclick = async () => {
+  try {
+    const index = parseInt(document.getElementById('blkIndex').value, 10);
+    const target = document.getElementById('blkTarget').value;
+    const r = await api('/api/read', {index, target});
+    toast(`从${r.source === 'primary' ? '主盘' : '副盘'}读到块 ${r.index}（序号 ${r.seq}）：${r.data || '（空）'}`);
+  } catch (e) { toast(e.message, true); }
+};
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

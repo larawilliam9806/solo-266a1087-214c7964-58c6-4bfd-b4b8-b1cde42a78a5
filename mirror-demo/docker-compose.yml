@@ -1,0 +1,13 @@
+services:
+  mirror-demo:
+    build: .
+    image: mirror-demo:latest
+    container_name: mirror-demo
+    ports:
+      - "5000:5000"
+    volumes:
+      - mirror-data:/data
+    restart: unless-stopped
+
+volumes:
+  mirror-data:
