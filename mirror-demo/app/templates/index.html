@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>镜像卷掉盘在线补写演练</title>
+<title>镜像卷合批写入 · 掉盘在线补写演练</title>
 <style>
   :root {
     --bg: #0f172a; --panel: #1e293b; --line: #334155;
@@ -16,14 +16,15 @@
     font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   }
   h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 0 0 12px; color: var(--blue); }
+  h3 { font-size: 13px; margin: 14px 0 8px; color: var(--muted); }
   .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
-  .grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
-  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
+  @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } }
   .panel {
     background: var(--panel); border: 1px solid var(--line);
-    border-radius: 10px; padding: 16px;
+    border-radius: 10px; padding: 16px; margin-bottom: 16px;
   }
-  .panel h2 { font-size: 14px; margin: 0 0 12px; color: var(--blue); }
   .row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
   label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
   input, select {
@@ -49,28 +50,31 @@
   .badge.off { background: rgba(239,68,68,.15); color: var(--red); border: 1px solid var(--red); }
   .badge.sync { background: rgba(245,158,11,.15); color: var(--amber); border: 1px solid var(--amber); }
   .badge.ok  { background: rgba(56,189,248,.15); color: var(--blue); border: 1px solid var(--blue); }
-  .stat { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .stat { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
   .stat:last-child { border-bottom: 0; }
   .stat span:first-child { color: var(--muted); }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   th, td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+  th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); z-index: 1; }
   tr.pending td { background: rgba(245,158,11,.08); }
   tr.syncing td { background: rgba(56,189,248,.12); }
-  .cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
-  .tag { font-size: 11px; padding: 1px 7px; border-radius: 4px; }
+  .cell { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 4px; white-space: nowrap; }
   .tag-pending { background: rgba(245,158,11,.2); color: var(--amber); }
   .tag-syncing { background: rgba(56,189,248,.2); color: var(--blue); }
   .tag-synced  { background: rgba(34,197,94,.15); color: var(--green); }
   .tag-stale   { background: rgba(239,68,68,.15); color: var(--red); }
   .tag-offline { background: rgba(148,163,184,.15); color: var(--muted); }
+  .tag-wait    { background: rgba(148,163,184,.18); color: var(--muted); }
+  .tag-ok      { background: rgba(34,197,94,.15); color: var(--green); }
+  .tag-fail    { background: rgba(239,68,68,.18); color: var(--red); }
   #logs {
     height: 220px; overflow-y: auto; font-family: ui-monospace, monospace;
     font-size: 12px; line-height: 1.7;
   }
   #logs .t { color: var(--muted); margin-right: 8px; }
   #toast {
-    position: fixed; right: 24px; bottom: 24px; max-width: 380px;
+    position: fixed; right: 24px; bottom: 24px; max-width: 420px;
     background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
     padding: 12px 16px; font-size: 13px; display: none; z-index: 10;
   }
@@ -78,41 +82,62 @@
   #toast.show { display: block; }
   .hint { font-size: 12px; color: var(--muted); line-height: 1.6; margin-top: 8px; }
   .hint code { color: var(--amber); }
+  .wrow { display: flex; gap: 6px; margin-bottom: 6px; align-items: center; }
+  .wrow .idx { width: 80px; flex: none; }
+  .wrow .dat { flex: 1; }
+  .wrow .rm { flex: none; padding: 8px 10px; }
+  .scrollx { overflow-x: auto; }
 </style>
 </head>
 <body>
-<h1>镜像卷掉盘在线补写演练</h1>
-<div class="sub">两份本地定长块文件模拟主/副镜像盘 · 写入先确认主盘，副盘后台在线补写 · 数据持久化在 <code>/data</code></div>
+<h1>镜像卷合批写入 · 掉盘在线补写演练</h1>
+<div class="sub">
+  主盘写入合批：每批最多 <b>8</b> 笔 · 空闲最多等 <b>80ms</b> 凑批 · 满批即提交 · 每批仅 <b>1 次 fsync</b>；
+  同块按受理顺序编号、最终内容取最后一笔；等待同步期间读块/副盘补写继续用已提交数据
+</div>
 
 <div class="grid">
   <div>
-    <div class="panel" style="margin-bottom:16px">
+    <div class="panel">
       <h2>① 运行状态</h2>
       <div class="stat"><span>副盘状态</span><span id="diskBadge"></span></div>
+      <div class="stat"><span>合批器</span><span id="batcherBadge"></span></div>
+      <div class="stat"><span>排队 / 同步中</span><span id="statQueue">-</span></div>
+      <div class="stat"><span>已提交批次 / 主盘 fsync</span><span id="statFsync">-</span></div>
+      <div class="stat"><span>主盘同步延迟</span><span id="statPrimaryDelay">-</span></div>
+      <div class="stat"><span>副盘补写延迟</span><span id="statDelay">-</span></div>
       <div class="stat"><span>待补块</span><span id="statPending">-</span></div>
       <div class="stat"><span>正在补写</span><span id="statCurrent">-</span></div>
-      <div class="stat"><span>补写慢写延迟</span><span id="statDelay">-</span></div>
       <div class="stat"><span>副盘可读性</span><span id="statReadable">-</span></div>
     </div>
 
-    <div class="panel" style="margin-bottom:16px">
-      <h2>② 盘路控制</h2>
+    <div class="panel">
+      <h2>② 盘路与同步控制</h2>
       <div class="row">
         <button class="btn-red" id="btnDisconnect" style="flex:1">断开副盘</button>
         <button class="btn-green" id="btnReconnect" style="flex:1">重接副盘</button>
       </div>
-      <label>补写每块延迟（毫秒，0=不调慢，最大 60000）</label>
+      <label>主盘每批同步延迟（毫秒，0=真实速度，最大 60000；调慢后便于观察凑批与等待期间读）</label>
+      <div class="row">
+        <div class="field"><input id="primaryDelayInput" type="number" min="0" max="60000" value="0"></div>
+        <button class="btn-amber" id="btnPrimaryDelay">调慢主盘</button>
+      </div>
+      <label>副盘补写每块延迟（毫秒，0=不调慢，最大 60000）</label>
       <div class="row">
         <div class="field"><input id="delayInput" type="number" min="0" max="60000" value="0"></div>
-        <button class="btn-amber" id="btnDelay">应用延迟</button>
+        <button class="btn-amber" id="btnDelay">调慢补写</button>
+      </div>
+      <div class="row">
+        <button class="btn-red" id="btnFailNext" style="flex:1">注入：下一批主盘同步失败</button>
       </div>
       <div class="row">
         <button class="btn-ghost" id="btnReset" style="width:100%">重置演练（重新格式化两盘）</button>
       </div>
+      <div class="hint" id="failHint"></div>
     </div>
 
     <div class="panel">
-      <h2>③ 按块号读写</h2>
+      <h2>③ 单笔读写</h2>
       <div class="row">
         <div class="field"><label>块号</label><input id="blkIndex" type="number" min="0" placeholder="0..15"></div>
         <div class="field"><label>读取目标</label>
@@ -120,10 +145,10 @@
         </div>
       </div>
       <div class="row">
-        <div class="field"><label>写入内容（≤ 64 字节，写主盘并立即确认）</label><input id="blkData" type="text" placeholder="例如 order-42 v1"></div>
+        <div class="field"><label>写入内容（≤ 64 字节，进入合批，提交后确认）</label><input id="blkData" type="text" placeholder="例如 order-42 v1"></div>
       </div>
       <div class="row">
-        <button class="btn-blue" id="btnWrite" style="flex:1">写主盘</button>
+        <button class="btn-blue" id="btnWrite" style="flex:1">写一笔（入批）</button>
         <button class="btn-ghost" id="btnRead" style="flex:1">读块</button>
       </div>
       <div class="hint" id="readHint"></div>
@@ -131,15 +156,48 @@
   </div>
 
   <div>
-    <div class="panel" style="margin-bottom:16px">
-      <h2>④ 块视图（黄色=待补，蓝色=正在补写）</h2>
+    <div class="panel">
+      <h2>④ 并发写工作台（同时发出多笔独立写请求，各看各的确认结果与序号）</h2>
+      <div id="writeRows"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn-ghost" id="btnAddRow">加一笔</button>
+        <button class="btn-ghost" id="btnClearRows">清空</button>
+        <button class="btn-blue" id="btnFireAll" style="flex:1">同时发出（并发请求，各自等待批次确认）</button>
+      </div>
+      <h3>确认结果</h3>
+      <div class="scrollx">
+      <table>
+        <thead><tr><th>#</th><th>块号</th><th>内容</th><th>状态</th><th>序号</th><th>批次</th><th>耗时</th><th>错误信息</th></tr></thead>
+        <tbody id="resultBody">
+          <tr><td colspan="8" style="color:var(--muted)">尚未发出并发写。加几笔（同一块写多笔可验证“按序编号、最后一笔生效”），再点“同时发出”。</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="hint">一批最多 8 笔：≤8 笔通常合为一批、一次 fsync；更多请求会跨批，各自返回所在批次的确认。</div>
+    </div>
+
+    <div class="panel">
+      <h2>⑤ 批次历史（最近 50 批）</h2>
+      <div class="scrollx">
+      <table>
+        <thead><tr><th>批次</th><th>时间</th><th>笔数</th><th>合并块数</th><th>同步耗时</th><th>结果</th><th>新增待补块</th><th>错误</th></tr></thead>
+        <tbody id="batchBody"></tbody>
+      </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>⑥ 块视图（黄色=待补，蓝色=正在补写）</h2>
+      <div class="scrollx">
       <table>
         <thead><tr><th>块号</th><th>序号</th><th>主盘内容</th><th>副盘内容</th><th>状态</th></tr></thead>
         <tbody id="blkBody"></tbody>
       </table>
+      </div>
     </div>
+
     <div class="panel">
-      <h2>⑤ 事件日志</h2>
+      <h2>⑦ 事件日志</h2>
       <div id="logs"></div>
     </div>
   </div>
@@ -149,6 +207,11 @@
 
 <script>
 let state = null;
+let rows = [
+  {index: 3, data: 'order-42 v1'},
+  {index: 3, data: 'order-42 v2'},
+  {index: 7, data: 'order-99'},
+];
 
 async function api(url, body) {
   const opt = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {method:'POST'};
@@ -163,11 +226,31 @@ function toast(msg, isErr) {
   el.textContent = msg;
   el.className = 'show' + (isErr ? ' error' : '');
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.className = '', 3500);
+  el._t = setTimeout(() => el.className = '', 4000);
 }
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function renderRows() {
+  const box = document.getElementById('writeRows');
+  box.innerHTML = rows.map((r, i) => `
+    <div class="wrow">
+      <input class="idx" type="number" min="0" max="15" value="${esc(r.index)}" data-i="${i}" data-k="index" placeholder="块号">
+      <input class="dat" type="text" value="${esc(r.data)}" data-i="${i}" data-k="data" placeholder="写入内容（≤64 字节）">
+      <button class="btn-ghost rm" data-rm="${i}">删</button>
+    </div>`).join('');
+  box.querySelectorAll('input').forEach(inp => {
+    inp.oninput = () => {
+      const i = +inp.dataset.i, k = inp.dataset.k;
+      rows[i][k] = k === 'index' ? inp.value : inp.value;
+    };
+  });
+  box.querySelectorAll('[data-rm]').forEach(btn => {
+    btn.onclick = () => { rows.splice(+btn.dataset.rm, 1); renderRows(); };
+  });
+  document.getElementById('btnAddRow').disabled = rows.length >= 8;
 }
 
 function render(s) {
@@ -180,14 +263,24 @@ function render(s) {
   } else {
     badge.innerHTML = '<span class="badge on">在线 · 已同步</span>';
   }
+  document.getElementById('batcherBadge').innerHTML = s.batcher_in_flight
+    ? '<span class="badge sync">正在同步一批</span>'
+    : '<span class="badge ok">空闲 · 凑批窗口 80ms</span>';
+  document.getElementById('statQueue').textContent =
+    s.queue_size + ' 笔排队' + (s.batcher_in_flight ? ' · 一批同步中' : '');
+  document.getElementById('statFsync').textContent = s.sync_total + ' 批 / ' + s.fsync_total + ' 次';
+  document.getElementById('statPrimaryDelay').textContent = s.primary_delay_ms + ' ms / 批';
+  document.getElementById('statDelay').textContent = s.delay_ms + ' ms / 块';
   document.getElementById('statPending').textContent = s.pending.length ? s.pending.join(', ') : '无（两盘一致）';
   document.getElementById('statCurrent').textContent = s.current_block >= 0 ? '块 ' + s.current_block : '空闲';
-  document.getElementById('statDelay').textContent = s.delay_ms + ' ms / 块';
   const readable = document.getElementById('statReadable');
   readable.innerHTML = s.caught_up ? '<span class="badge ok">可读（已追平）</span>' : '<span class="badge off">拒绝读取</span>';
 
   document.getElementById('btnDisconnect').disabled = !s.secondary_online;
   document.getElementById('btnReconnect').disabled = s.secondary_online;
+  document.getElementById('failHint').innerHTML = s.fail_next_flush
+    ? '⚠️ 故障注入已开启：<b>下一批</b>主盘同步将失败，整批报错、卷状态不变。'
+    : '';
 
   const body = document.getElementById('blkBody');
   body.innerHTML = s.blocks.map(b => {
@@ -205,14 +298,23 @@ function render(s) {
       <td>${tag}</td></tr>`;
   }).join('');
 
+  document.getElementById('batchBody').innerHTML = (s.batch_history || []).map(b => `
+    <tr class="${b.ok ? '' : 'pending'}">
+      <td>#${b.batch_id}</td><td>${b.at}</td><td>${b.size}</td><td>${b.blocks}</td>
+      <td>${b.elapsed_ms} ms</td>
+      <td>${b.ok ? '<span class="tag tag-ok">成功</span>' : '<span class="tag tag-fail">失败（整批回滚）</span>'}</td>
+      <td>${b.new_pending && b.new_pending.length ? b.new_pending.join(', ') : '—'}</td>
+      <td class="cell" title="${esc(b.error)}">${esc(b.error) || '—'}</td>
+    </tr>`).join('') || '<tr><td colspan="8" style="color:var(--muted)">还没有批次。</td></tr>';
+
   const logs = document.getElementById('logs');
   logs.innerHTML = s.logs.slice().reverse().map(l =>
     `<div><span class="t">${l.t}</span>${esc(l.msg)}</div>`).join('');
 
   const hint = document.getElementById('readHint');
   hint.innerHTML = s.caught_up
-    ? '副盘已追平：从副盘读到的就是该块已确认的最新写入。'
-    : '副盘' + (s.secondary_online ? '尚未追平（待补 ' + s.pending.length + ' 块）' : '处于离线状态') + '，此时读副盘会被拒绝。';
+    ? '副盘已追平：从副盘读到的就是该块已提交的最新内容。'
+    : '副盘' + (s.secondary_online ? '尚未追平（待补 ' + s.pending.length + ' 块）' : '处于离线状态') + '，此时读副盘会被拒绝；批次同步期间读主盘也只返回已提交数据。';
 }
 
 async function refresh() {
@@ -231,11 +333,22 @@ document.getElementById('btnDelay').onclick = async () => {
   try {
     const v = parseInt(document.getElementById('delayInput').value, 10);
     const r = await api('/api/delay', {delay_ms: v});
-    toast('慢写延迟已设为 ' + r.delay_ms + ' ms');
+    toast('副盘补写延迟已设为 ' + r.delay_ms + ' ms');
   } catch (e) { toast(e.message, true); }
 };
+document.getElementById('btnPrimaryDelay').onclick = async () => {
+  try {
+    const v = parseInt(document.getElementById('primaryDelayInput').value, 10);
+    const r = await api('/api/primary-delay', {delay_ms: v});
+    toast('主盘每批同步延迟已设为 ' + r.primary_delay_ms + ' ms');
+  } catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnFailNext').onclick = async () => {
+  try { await api('/api/fail-next'); toast('已安排下一批主盘同步失败'); refresh(); }
+  catch (e) { toast(e.message, true); }
+};
 document.getElementById('btnReset').onclick = async () => {
-  if (!confirm('确认重置演练？两盘数据将重新初始化。')) return;
+  if (!confirm('确认重置演练？两盘数据将重新初始化，排队请求会被取消。')) return;
   try { await api('/api/reset'); toast('已重置'); refresh(); }
   catch (e) { toast(e.message, true); }
 };
@@ -244,7 +357,7 @@ document.getElementById('btnWrite').onclick = async () => {
     const index = parseInt(document.getElementById('blkIndex').value, 10);
     const data = document.getElementById('blkData').value;
     const r = await api('/api/write', {index, data});
-    toast('主盘已确认块 ' + r.index + ' 写入（序号 ' + r.seq + '）');
+    toast('批次 #' + r.batch_id + ' 已确认块 ' + r.index + ' 写入（序号 ' + r.seq + '）');
     refresh();
   } catch (e) { toast(e.message, true); }
 };
@@ -256,7 +369,53 @@ document.getElementById('btnRead').onclick = async () => {
     toast(`从${r.source === 'primary' ? '主盘' : '副盘'}读到块 ${r.index}（序号 ${r.seq}）：${r.data || '（空）'}`);
   } catch (e) { toast(e.message, true); }
 };
+document.getElementById('btnAddRow').onclick = () => {
+  if (rows.length >= 8) return;
+  rows.push({index: 0, data: ''});
+  renderRows();
+};
+document.getElementById('btnClearRows').onclick = () => { rows = []; renderRows(); };
 
+document.getElementById('btnFireAll').onclick = async () => {
+  const jobs = rows.map(r => ({index: parseInt(r.index, 10), data: r.data}));
+  if (!jobs.length) { toast('先加至少一笔写请求', true); return; }
+  const resultBody = document.getElementById('resultBody');
+  resultBody.innerHTML = jobs.map((j, i) => `
+    <tr id="res-${i}">
+      <td>${i + 1}</td><td>${esc(isNaN(j.index) ? '' : j.index)}</td>
+      <td class="cell" title="${esc(j.data)}">${esc(j.data)}</td>
+      <td><span class="tag tag-wait">等待批次确认…</span></td>
+      <td>—</td><td>—</td><td>—</td><td>—</td>
+    </tr>`).join('');
+  const btn = document.getElementById('btnFireAll');
+  btn.disabled = true;
+
+  // 关键：所有请求在同一时刻并发发出，互不等待，各自独立拿到确认或错误
+  const t0 = performance.now();
+  const settled = await Promise.allSettled(jobs.map(j => api('/api/write', j)));
+  settled.forEach((outcome, i) => {
+    const ms = Math.round(performance.now() - t0);
+    const tr = document.getElementById('res-' + i);
+    if (outcome.status === 'fulfilled') {
+      const r = outcome.value;
+      tr.cells[3].innerHTML = '<span class="tag tag-ok">已确认</span>';
+      tr.cells[4].textContent = r.seq;
+      tr.cells[5].textContent = '#' + r.batch_id;
+      tr.cells[6].textContent = ms + ' ms';
+    } else {
+      const msg = outcome.reason && outcome.reason.message ? outcome.reason.message : String(outcome.reason);
+      tr.cells[3].innerHTML = '<span class="tag tag-fail">整批失败</span>';
+      tr.cells[6].textContent = ms + ' ms';
+      tr.cells[7].innerHTML = '<span class="cell" title="' + esc(msg) + '">' + esc(msg) + '</span>';
+    }
+  });
+  btn.disabled = false;
+  const okCount = settled.filter(o => o.status === 'fulfilled').length;
+  toast(`并发完成：${okCount}/${jobs.length} 笔确认` + (okCount === jobs.length ? '' : '，其余随整批失败'));
+  refresh();
+};
+
+renderRows();
 refresh();
 setInterval(refresh, 1000);
 </script>
